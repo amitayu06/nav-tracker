@@ -129,7 +129,7 @@
 </header>
 
 <main id="cards"></main>
-<footer id="foot">source: mfnav.in via Google Apps Script · latest NAV</footer>
+<footer id="foot">source: mfnav.in + mfapi.in + AMFI via Google Apps Script · latest NAV</footer>
 
 <script>
 const FUNDS = [
@@ -178,7 +178,8 @@ function parseAnyDate(s){
 //  It must end in /exec  -- test it in a browser:
 //     <your-url>?code=152939   should return JSON with data[].
 // ============================================================
-const NAV_API = "https://script.google.com/macros/s/AKfycbx2f5pZkTOBP6mUMmiFCkNrKRYBrv8gqrvH1Ob2LfbPaL5wsA19W3Ai6aQKApJ-jLMt/exec";
+// Portfolio_2026 web app (script v35+): its ?code= proxy returns mfnav data topped up with the newest NAV from mfapi.in / AMFI.
+const NAV_API = "https://script.google.com/macros/s/AKfycbwmAOlORXyObBkpRY_GlgP_nM5d1gM_QP75yTWsvNfuvHaWdT9CfWlxcuDEwfrZ_dOAAA/exec";
 
 const NAV_URL = (code) =>
   NAV_API + "?code=" + encodeURIComponent(code) + "&_ts=" + Date.now();
@@ -210,16 +211,35 @@ async function fetchJsonWithFallback(urls){
   throw lastErr || new Error('all sources failed');
 }
 
+// Newest NAV straight from mfapi.in (browser -> mfapi.in). Used only if it is NEWER than what the script returned,
+// so the tracker updates as soon as the NAV exists even if mfnav.in is late. Silent on any failure.
+async function fetchMfapiLatest(code){
+  try{
+    const res = await fetch('https://api.mfapi.in/mf/' + encodeURIComponent(code) + '/latest', { cache:'no-store' });
+    if(!res.ok) return null;
+    const j = await res.json();
+    const d = (j.data || [])[0];
+    const nav = Number(d && d.nav);
+    if(!d || !d.date || !isFinite(nav) || nav <= 0) return null;
+    return { date: d.date, nav, dayChangePct: NaN };
+  } catch(e){ return null; }
+}
+
 async function fetchFund(f){
-  // All NAV data comes from mfnav.in through the tested Apps Script Web App.
-  const json = await fetchJsonWithFallback([ NAV_URL(f.code) ]);
+  // Script proxy (mfnav + mfapi + AMFI) and mfapi.in directly, in parallel.
+  const [json, fresh] = await Promise.all([
+    fetchJsonWithFallback([ NAV_URL(f.code) ]).catch(e => ({ success:false, error:e.message })),
+    fetchMfapiLatest(f.code)
+  ]);
 
-  if(!json.success){
-    throw new Error(json.error || 'NAV API failed');
+  let rows = json.success ? latestOf(rowsFromMfnav(json)) : [];
+  if(fresh){
+    const top = rows[0];
+    const newer = !top || parseAnyDate(fresh.date) > parseAnyDate(top.date);
+    const sane = !top || Math.abs(fresh.nav / top.nav - 1) < 0.2;
+    if(newer && sane) rows = [fresh].concat(rows);
   }
-
-  const rows = latestOf(rowsFromMfnav(json));
-  if(rows.length === 0) throw new Error('no NAV data returned');
+  if(rows.length === 0) throw new Error(json.error || 'no NAV data returned');
 
   const today = rows[0];
   const prev = rows[1];
